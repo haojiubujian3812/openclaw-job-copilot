@@ -6,7 +6,7 @@ import re
 import time
 from typing import Any, List, Optional
 
-from config.app_config import HEADLESS_MODE, JOB_SITE
+from config.app_config import HEADLESS_MODE, JOB_SITE, DEBUG_MODE
 
 if JOB_SITE == "indeed":
     from patchright.async_api import Browser, BrowserContext, Page, async_playwright
@@ -14,11 +14,6 @@ else:
     from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from config.constants import BROWSER_STORAGE_STATE, DEBUG_DIR
 from config.logger_config import logger
-
-try:  # TODO: add for back compatibility, remove this later
-    from config.app_config import DEBUG_MODE
-except ImportError:
-    DEBUG_MODE = False
 
 
 async def debug_capture(page: Page, label: str) -> None:
@@ -162,47 +157,70 @@ async def save_browser_session(context: BrowserContext) -> None:
 
 
 async def safe_click(
-    page: Page, selector: str, timeout: int = 1000, element_number: int = 0
+    page: Page,
+    selector: str,
+    timeout: int = 10000,
+    element_number: int = 0,
+    max_retries: int = 3
 ) -> bool:
-    """Safely click element with retries (async)"""
-    try:
-        locator = page.locator(selector)
-        element_count = await locator.count()
+    """
+    Safely click element with retries (async)
 
-        if element_count == 0:
-            logger.warning(f"Element not found: {selector}")
-            await debug_capture(page, "click_not_found")
-            return False
+    Args:
+        page: Playwright Page object
+        selector: CSS selector string
+        timeout: Timeout in milliseconds (default 10s, increased from 1s)
+        element_number: Which element to click if multiple matches (default 0)
+        max_retries: Maximum number of retry attempts (default 3)
+    """
+    from config.app_config import CLICK_MAX_RETRIES
+    max_retries = max_retries or CLICK_MAX_RETRIES
 
-        # Select the first matched element (even if multiple)
-        target = locator.nth(element_number) if element_count > 1 else locator
-
-        if element_count > 1:
-            logger.debug(
-                f"Found {element_count} elements for selector '{selector}', using the first match"
-            )
-
-        # Ensure visibility and bring into view
+    for attempt in range(max_retries):
         try:
-            await target.wait_for(state="visible", timeout=timeout)
-        except Exception:
-            # Fall back to attached state if not visible
-            await target.wait_for(state="attached", timeout=timeout)
+            locator = page.locator(selector)
+            element_count = await locator.count()
 
-        await target.scroll_into_view_if_needed(timeout=500)
+            if element_count == 0:
+                if attempt == max_retries - 1:
+                    logger.warning(f"Element not found after {max_retries} attempts: {selector}")
+                    await debug_capture(page, "click_not_found")
+                return False
 
-        # Human-like pause before clicking
-        pause_time = random.uniform(0.1, 0.3)
-        await asyncio.sleep(pause_time)
+            # Select the first matched element (even if multiple)
+            target = locator.nth(element_number) if element_count > 1 else locator
 
-        await target.click(timeout=timeout)
-        logger.debug(f"Successfully clicked: {selector}")
-        return True
+            if element_count > 1:
+                logger.debug(
+                    f"Found {element_count} elements for selector '{selector}', using the first match"
+                )
 
-    except Exception as e:
-        logger.warning(f"Failed to click element '{selector}': {e}")
-        await debug_capture(page, "click_failed")
-        return False
+            # Ensure visibility and bring into view
+            try:
+                await target.wait_for(state="visible", timeout=timeout)
+            except Exception:
+                # Fall back to attached state if not visible
+                await target.wait_for(state="attached", timeout=timeout)
+
+            await target.scroll_into_view_if_needed(timeout=500)
+
+            # Human-like pause before clicking
+            pause_time = random.uniform(0.1, 0.3)
+            await asyncio.sleep(pause_time)
+
+            await target.click(timeout=timeout)
+            logger.debug(f"Successfully clicked: {selector}")
+            return True
+
+        except Exception as e:
+            if attempt == max_retries - 1:
+                logger.warning(f"Failed to click element '{selector}' after {max_retries} attempts: {e}")
+                await debug_capture(page, "click_failed")
+            else:
+                logger.debug(f"Click attempt {attempt + 1} failed for '{selector}': {e}, retrying...")
+                await asyncio.sleep(0.5)  # Short delay before retry
+
+    return False
 
 
 async def safe_fill(

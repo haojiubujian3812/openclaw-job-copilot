@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BOSS直聘助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="logo">🎯</div>
+      <div class="title">
+        <h1>BOSS直聘助手</h1>
+        <span class="version">v1.0.0</span>
+      </div>
+    </header>
+
+    <!-- 状态面板 -->
+    <div class="status-panel">
+      <div class="status-item">
+        <span class="label">今日投递</span>
+        <span class="value" id="todayCount">0</span>
+      </div>
+      <div class="status-item">
+        <span class="label">总投递</span>
+        <span class="value" id="totalCount">0</span>
+      </div>
+      <div class="status-item">
+        <span class="label">成功率</span>
+        <span class="value" id="successRate">0%</span>
+      </div>
+    </div>
+
+    <!-- 快捷操作 -->
+    <div class="quick-actions">
+      <button id="btnOpenBoss" class="btn btn-secondary">
+        <span>🌐</span> 打开BOSS直聘
+      </button>
+      <button id="btnOpenOptions" class="btn btn-secondary">
+        <span>⚙️</span> 设置
+      </button>
+    </div>
+
+    <!-- 当前状态 -->
+    <div class="current-status" id="currentStatus">
+      <div class="status-icon">⏸️</div>
+      <div class="status-text">等待开始</div>
+    </div>
+
+    <!-- 操作按钮 -->
+    <div class="actions">
+      <button id="btnStart" class="btn btn-primary btn-large">
+        🚀 开始投递
+      </button>
+    </div>
+
+    <!-- 最近投递 -->
+    <div class="recent-section">
+      <h3>最近投递</h3>
+      <div id="recentList" class="recent-list">
+        <p class="empty">暂无投递记录</p>
+      </div>
+    </div>
+
+    <!-- 底部 -->
+    <footer>
+      <a href="#" id="linkHelp">使用帮助</a>
+      <a href="#" id="linkFeedback">反馈建议</a>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -396,3 +396,158 @@ def clean_structured_resume(structured_resume: Dict[str, Any]) -> Dict[str, Any]
 
     cleaned_resume = clean_value(structured_resume)
     return cleaned_resume if cleaned_resume is not None else {}
+
+
+class CachedYAMLWriter:
+    """
+    YAML 文件缓存写入器
+
+    功能：
+    - 内存缓存，减少频繁的文件 I/O
+    - 定期自动刷新到磁盘
+    - 线程安全
+
+    使用方式：
+        writer = CachedYAMLWriter(flush_interval=60)  # 60秒刷新一次
+        writer.write('data/output/jobs.yaml', job_data)
+        await writer.flush()  # 程序结束时手动刷新
+    """
+
+    _instance = None
+    _lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        """单例模式，确保全局只有一个实例"""
+        if cls._instance is None:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self, flush_interval: int = 60):
+        """
+        初始化缓存写入器
+
+        Args:
+            flush_interval: 自动刷新间隔（秒），默认 60 秒
+        """
+        if hasattr(self, '_initialized') and self._initialized:
+            return
+
+        self._cache: Dict[str, Any] = {}
+        self._dirty: Dict[str, bool] = {}
+        self._flush_interval = flush_interval
+        self._last_flush = time.time()
+        self._thread = None
+        self._stop_event = threading.Event()
+        self._initialized = True
+
+    def write(self, file_path: str, data: Any) -> None:
+        """
+        写入数据到缓存
+
+        Args:
+            file_path: 文件路径
+            data: 要写入的数据
+        """
+        file_path = str(file_path)
+
+        with self._lock:
+            self._cache[file_path] = data
+            self._dirty[file_path] = True
+
+        # 检查是否需要自动刷新
+        if time.time() - self._last_flush > self._flush_interval:
+            self.flush()
+
+    def read(self, file_path: str) -> Any:
+        """
+        从缓存读取数据（如果缓存存在）
+
+        Args:
+            file_path: 文件路径
+
+        Returns:
+            缓存的数据，如果不存在返回 None
+        """
+        file_path = str(file_path)
+
+        with self._lock:
+            return self._cache.get(file_path)
+
+    def flush(self, force: bool = False) -> None:
+        """
+        刷新缓存到磁盘
+
+        Args:
+            force: 是否强制刷新，即使没有脏标记
+        """
+        with self._lock:
+            dirty_files = [k for k, v in self._dirty.items() if v]
+
+        if not dirty_files and not force:
+            return
+
+        for file_path in dirty_files:
+            try:
+                data = self._cache.get(file_path)
+                if data is not None:
+                    save_yaml_file(Path(file_path), data)
+                    with self._lock:
+                        self._dirty[file_path] = False
+                    logger.debug(f"CachedYAMLWriter: Flushed {file_path}")
+            except Exception as e:
+                logger.error(f"CachedYAMLWriter: Failed to flush {file_path}: {e}")
+
+        with self._lock:
+            self._last_flush = time.time()
+
+    def start_auto_flush(self) -> None:
+        """启动自动刷新线程"""
+        if self._thread is not None and self._thread.is_alive():
+            return
+
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._auto_flush_loop, daemon=True)
+        self._thread.start()
+        logger.info("CachedYAMLWriter: Auto-flush thread started")
+
+    def stop_auto_flush(self) -> None:
+        """停止自动刷新线程并刷新所有数据"""
+        if self._thread is None:
+            return
+
+        self._stop_event.set()
+        self._thread.join(timeout=5)
+        self.flush(force=True)
+        logger.info("CachedYAMLWriter: Auto-flush thread stopped")
+
+    def _auto_flush_loop(self) -> None:
+        """自动刷新循环"""
+        while not self._stop_event.is_set():
+            try:
+                self._stop_event.wait(timeout=self._flush_interval)
+                if not self._stop_event.is_set():
+                    self.flush()
+            except Exception as e:
+                logger.error(f"CachedYAMLWriter: Auto-flush error: {e}")
+
+
+# 全局缓存写入器实例
+yaml_writer = CachedYAMLWriter()
+
+
+def cached_save_yaml(file_path: str, data: dict) -> None:
+    """
+    使用缓存保存 YAML 文件（便捷函数）
+
+    Args:
+        file_path: 文件路径
+        data: 要保存的数据
+    """
+    yaml_writer.write(file_path, data)
+
+
+def flush_cached_yaml() -> None:
+    """刷新所有缓存的 YAML 文件"""
+    yaml_writer.flush(force=True)

@@ -379,11 +379,17 @@ class LoggerChatModel:
     def __call__(self, messages: List[Dict[str, str]]) -> str:
         """
         Execute LLM call, process response and log the entire process.
+
+        Includes retry mechanism with configurable max retries and delays.
         """
-        # logger.debug(f"Entering __call__ method with messages: {messages}")
-        while True:
+        from config.app_config import MAX_RETRIES, RETRY_DELAYS
+
+        last_exception = None
+        attempt = 0
+
+        while attempt < MAX_RETRIES:
             try:
-                logger.info("Attempting LLM call")
+                logger.info(f"Attempting LLM call (attempt {attempt + 1}/{MAX_RETRIES})")
 
                 started_at = time.perf_counter()
                 reply = self.llm.invoke(messages)
@@ -411,7 +417,14 @@ class LoggerChatModel:
                 return reply
 
             except httpx.HTTPStatusError as e:
-                logger.error(f"HTTPStatusError occurred: {str(e)}")
+                last_exception = e
+                attempt += 1
+                logger.error(f"HTTPStatusError occurred on attempt {attempt}: {str(e)}")
+
+                if attempt >= MAX_RETRIES:
+                    logger.error(f"Max retries ({MAX_RETRIES}) reached. Giving up.")
+                    raise
+
                 if e.response.status_code == 429:
                     retry_after = e.response.headers.get("retry-after")
                     retry_after_ms = e.response.headers.get("retry-after-ms")
@@ -419,26 +432,45 @@ class LoggerChatModel:
                     if retry_after:
                         wait_time = int(retry_after)
                         logger.warning(
-                            f"Rate limit exceeded. Waiting {wait_time} seconds before retry (from 'retry-after' header)..."
+                            f"Rate limit exceeded. Waiting {wait_time} seconds before retry..."
                         )
                         pause(wait_time, wait_time + 1)
                     elif retry_after_ms:
                         wait_time = int(retry_after_ms) / 1000.0
                         logger.warning(
-                            f"Rate limit exceeded. Waiting {wait_time} seconds before retry (from 'retry-after-ms' header)..."
+                            f"Rate limit exceeded. Waiting {wait_time} seconds before retry..."
                         )
                         pause(wait_time, wait_time + 1)
                     else:
-                        wait_time = 30
+                        wait_time = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
                         logger.warning(
-                            f"'retry-after' header not found. Waiting {wait_time} seconds before retry (default)..."
+                            f"'retry-after' header not found. Waiting {wait_time} seconds before retry..."
                         )
                         pause(wait_time, wait_time + 1)
                 else:
-                    logger.error(
-                        f"HTTP error occurred with status: {e.response.status_code}, waiting 30 seconds before retry"
+                    wait_time = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
+                    logger.warning(
+                        f"HTTP error {e.response.status_code}. Waiting {wait_time} seconds before retry..."
                     )
-                    pause(30, 31)
+                    pause(wait_time, wait_time + 1)
+
+            except Exception as e:
+                last_exception = e
+                attempt += 1
+                logger.error(f"Unexpected error on attempt {attempt}: {str(e)}")
+
+                if attempt >= MAX_RETRIES:
+                    logger.error(f"Max retries ({MAX_RETRIES}) reached. Giving up.")
+                    raise
+
+                wait_time = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
+                logger.warning(f"Waiting {wait_time} seconds before retry...")
+                pause(wait_time, wait_time + 1)
+
+        # 如果所有重试都失败，抛出最后一个异常
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("LLM call failed after all retries")
 
     def parse_llmresult(self, llmresult: AIMessage) -> Dict[str, Dict]:
         """Parse LLM result"""
